@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="referrer" content="strict-origin-when-cross-origin"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>유튜브 타브 플레이어</title>
+<style>
+/* layout: title, full-width scrolling tab, controls */
+:root{--bg:#f4f6f8;--paper:#fff;--ink:#17202a;--mute:#6b7785;--line:#b9c1ca;--accent:#c2410c;--hit:#ffd866}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#11161c;--paper:#19212a;--ink:#eef2f6;--mute:#93a0ae;--line:#46525f;--accent:#fb8a4c;--hit:#7a5c00;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#11161c;--paper:#19212a;--ink:#eef2f6;--mute:#93a0ae;--line:#46525f;--accent:#fb8a4c;--hit:#7a5c00;color-scheme:dark}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+main{max-width:900px;margin:auto;padding-block:20px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:14px}
+h1{font-size:20px;margin:0}
+canvas{width:100%;height:260px;background:var(--paper);border-radius:8px;display:block}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,.chk{font:inherit;font-size:16px;min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);display:flex;align-items:center;gap:8px}
+#play{background:var(--accent);border-color:var(--accent);color:var(--paper);min-width:110px;justify-content:center}
+input[type=range]{flex:1;min-width:140px;accent-color:var(--accent)}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
+output{font-variant-numeric:tabular-nums;min-width:5.5em}
+p{margin:0;color:var(--mute);font-size:13px}
+#yt{width:100%;aspect-ratio:16/9;min-height:200px}
+#yt iframe{width:100%;height:100%;border:0}
+input[type=url],input[type=number]{font:inherit;font-size:16px;min-height:42px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink)}
+input[type=url]{flex:1;min-width:0}input[type=number]{width:6em}
+body{margin:0}
+#status{padding:10px 12px;border:1px solid var(--accent);border-radius:8px;font-size:14px}</style></head><body>
+<main>
+<h1>유튜브 타브 플레이어</h1>
+<div class="row"><input type="url" id="url" value="https://youtu.be/RuvdR_rT0tk" placeholder="유튜브 링크 붙여넣기" aria-label="유튜브 링크"><button id="load">불러오기</button></div>
+<div id="status" role="status">⚠ 스크립트가 실행되지 않았어요. 파일 미리보기가 아닌 웹 주소(https)로 열어주세요.</div>
+<div id="yt"><div id="slot"></div></div>
+<canvas id="c" aria-label="흐르는 기타 타브"></canvas>
+<div class="row"><label for="rate">속도</label><input type="range" id="rate" min="0.25" max="2" step="0.05" value="1"><output id="rateOut">1배</output></div>
+<div class="row"><label for="seek">시간</label><input type="range" id="seek" min="0" max="0" step="0.1" value="0"><output id="time">0:00 / 0:00</output></div>
+<div class="row"><button data-skip="-5">⏪ 5초</button><button id="toggle">▶ / ❚❚</button><button data-skip="5">5초 ⏩</button><button id="first">1마디로</button></div>
+<div class="row"><button id="mark">지금이 1마디 첫 박</button><button id="minus">−0.05초</button><button id="plus">+0.05초</button></div>
+<div class="row"><label>1마디 시작(초) <input type="number" id="offset" step="0.05" value="0"></label><label>원곡 BPM <input type="number" id="bpm" value="130" min="40" max="240"></label></div>
+<div class="row"><label class="chk"><input type="checkbox" id="met" checked>메트로놈</label><label class="chk"><input type="checkbox" id="loop">3마디 반복</label>
+</div>
+<p>⊓ 다운 · V 업 (추천 스트로크)</p>
+</main>
+<script>
+const Bb={1:6,2:7,3:7,5:6},F={1:1,2:2,3:3,5:1},bb={5:6},f={5:1};
+const X={1:'X',2:'X',3:'X',5:'X'};
+const bars=[
+ {name:'B♭M7',ev:[[4,bb],[3,Bb],[1,Bb],[1,Bb],[1,Bb],[2,Bb],[3,Bb],[1,Bb]]},
+ {name:'',ev:[[2,bb],[2,bb],[3,Bb],[1,Bb],[1,Bb],[1,Bb],[2,Bb],[2,Bb],[1,X],[1,X]]},
+ {name:'F',ev:[[4,f],[3,F],[1,F],[1,F],[1,F],[2,F],[2,F],[1,X],[1,X]]}];
+const notes=[];
+bars.forEach((b,i)=>{let p=0;b.ev.forEach(([d,n])=>{notes.push({at:i*16+p,p,d,n,bar:i});p+=d})});
+const LEN=bars.length*16,S=28;
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+let player,ready=false,ac,anchorV=0,anchorP=0,lastBeat=null;
+const num=(id,d)=>{const v=parseFloat($(id).value);return Number.isFinite(v)&&(id!=='bpm'||v>0)?v:d};
+const playing=()=>ready&&player.getPlayerState()===1;
+function videoTime(){               // 유튜브 시간값을 프레임 사이에서 부드럽게 보정
+ if(!ready)return 0;const raw=player.getCurrentTime()||0,t=performance.now()/1000;
+ if(!playing()){anchorV=raw;anchorP=t;return raw}
+ const est=anchorV+(t-anchorP)*player.getPlaybackRate();
+ if(Math.abs(est-raw)>.25){anchorV=raw;anchorP=t;return raw}
+ anchorV+=(raw-est)*.02;return est}
+const pos16=()=>ready?(videoTime()-num('offset',0))*num('bpm',130)*4/60:0;
+function click(accent){const t=ac.currentTime,o=ac.createOscillator(),v=ac.createGain();o.frequency.value=accent?1600:1000;v.gain.setValueAtTime(.35,t);v.gain.exponentialRampToValueAtTime(.001,t+.05);o.connect(v).connect(ac.destination);o.start(t);o.stop(t+.06)}
+setInterval(()=>{if(!playing()){lastBeat=null;return}
+ const p=pos16();
+ if($('loop').checked&&p>=LEN){player.seekTo(Math.max(0,num('offset',0)),true);return}
+ const beat=Math.floor(p/4);
+ if(beat!==lastBeat){lastBeat=beat;if(beat>=0&&$('met').checked&&ac)click(beat%4===0)}},10);
+function unlock(){try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume();if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}}
+document.addEventListener('pointerdown',unlock);
+const videoId=u=>(u.match(/(?:youtu\.be\/|[?&]v=|shorts\/|live\/|embed\/)([\w-]{11})/)||[])[1];
+let timer,apiFailed=false;
+const say=t=>{$('status').textContent=t};
+const ERR={2:'링크의 영상 ID가 잘못됐어요',5:'이 브라우저에서 재생할 수 없어요',100:'삭제됐거나 비공개 영상이에요',101:'제작자가 외부 재생을 막은 영상이에요',150:'제작자가 외부 재생을 막은 영상이에요',153:'페이지 주소 정보가 없어요. https 주소로 열어주세요'};
+if(location.protocol==='file:')say('⚠ 파일로 직접 열면 유튜브가 재생을 막아요. https 주소로 열어주세요.');
+else say('링크를 붙여넣고 불러오기를 눌러주세요.');
+window.apiError=()=>{apiFailed=true;say('❌ 유튜브에 연결하지 못했어요. 인터넷이나 광고 차단 기능을 확인하고 새로고침하세요.')};
+$('load').onclick=()=>{const id=videoId($('url').value.trim());
+ if(!id){say('❌ 유튜브 링크를 확인해 주세요.');return}
+ if(apiFailed){window.apiError();return}
+ if(!window.YT||!YT.Player){say('⏳ 유튜브 플레이어 준비 중이에요. 잠시 후 다시 눌러주세요.');return}
+ clearInterval(timer);if(player&&player.destroy)player.destroy();
+ ready=false;player=null;$('yt').innerHTML='<div id="slot"></div>';
+ let sec=0;say('⏳ 연결 중… 0초');
+ timer=setInterval(()=>{sec++;say(sec<15?'⏳ 연결 중… '+sec+'초':'⚠ '+sec+'초째 응답이 없어요. 새로고침하거나 Safari·Chrome에서 열어보세요.')},1000);
+ player=new YT.Player('slot',{videoId:id,playerVars:{playsinline:1},events:{
+  onReady:()=>{clearInterval(timer);ready=true;say('✅ 연결됐어요. 자동 재생이 안 되면 영상의 ▶를 눌러주세요.');if(player.playVideo)player.playVideo()},
+  onStateChange:e=>{const m={0:'재생이 끝났어요.',1:'▶ 재생 중',2:'❚❚ 정지됨',3:'⏳ 영상 불러오는 중(버퍼링)…'}[e.data];if(m)say(m)},
+  onError:e=>{clearInterval(timer);say('❌ '+(ERR[e.data]||'재생 오류')+' (오류 '+e.data+')')}}})};
+let lastId='';
+$('url').oninput=()=>{const id=videoId($('url').value.trim());if(id&&id!==lastId&&window.YT&&YT.Player){lastId=id;$('load').onclick()}};
+window.onYouTubeIframeAPIReady=()=>{if(videoId($('url').value))$('load').onclick()};
+$('mark').onclick=()=>{if(ready)$('offset').value=videoTime().toFixed(2)};
+const nudge=d=>$('offset').value=(num('offset',0)+d).toFixed(2);
+$('minus').onclick=()=>nudge(-.05);$('plus').onclick=()=>nudge(.05);
+const fmt=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+let dragging=false;
+function seek(t){if(!ready)return;const d=player.getDuration()||0;t=Math.max(0,d?Math.min(d,t):t);player.seekTo(t,true);anchorV=t;anchorP=performance.now()/1000;lastBeat=null}
+$('seek').oninput=e=>{dragging=true;$('time').textContent=fmt(+e.target.value)+' / '+fmt(ready?player.getDuration()||0:0)};
+$('seek').onchange=e=>{seek(+e.target.value);dragging=false};
+document.querySelectorAll('[data-skip]').forEach(b=>b.onclick=()=>{if(ready){$('loop').checked=false;seek(player.getCurrentTime()+ +b.dataset.skip)}});
+$('first').onclick=()=>seek(num('offset',0));
+$('toggle').onclick=()=>{if(ready)playing()?player.pauseVideo():player.playVideo()};
+$('rate').oninput=e=>{if(ready)player.setPlaybackRate(+e.target.value);$('rateOut').textContent=+e.target.value+'배'};
+setInterval(()=>{if(!ready)return;const d=player.getDuration()||0,t=player.getCurrentTime()||0,r=player.getPlaybackRate();
+ $('seek').max=d;if(!dragging){$('seek').value=t;$('time').textContent=fmt(t)+' / '+fmt(d)}
+ if(document.activeElement!==$('rate')){$('rate').value=r;$('rateOut').textContent=r+'배'}},200);
+function draw(){
+ const r=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;
+ if(cv.width!==Math.round(W*r)){cv.width=W*r;cv.height=H*r}
+ g.setTransform(r,0,0,r,0,0);g.clearRect(0,0,W,H);
+ const css=getComputedStyle(document.documentElement),col=k=>css.getPropertyValue(k).trim();
+ const ink=col('--ink'),line=col('--line'),mute=col('--mute'),accent=col('--accent'),paper=col('--paper'),hit=col('--hit');
+ const p=pos16(),head=Math.max(60,W*.22),X0=q=>head+(q-p)*S,top=76,gap=22,y=s=>top+s*gap;
+ g.lineWidth=1;g.strokeStyle=line;
+ for(let s=0;s<6;s++){g.beginPath();g.moveTo(0,y(s));g.lineTo(W,y(s));g.stroke()}
+ g.strokeStyle=accent;g.lineWidth=2;g.beginPath();g.moveTo(head,30);g.lineTo(head,H-12);g.stroke();
+ const first=Math.floor((p-head/S)/16)-1,last=Math.ceil((p+(W-head)/S)/16);
+ g.textAlign='center';g.textBaseline='middle';
+ for(let k=Math.max(0,first);k<=Math.min(2,last);k++){
+  const i=k%bars.length,base=k*16,bx=X0(base)-S*.6;
+  g.strokeStyle=mute;g.lineWidth=1.5;g.beginPath();g.moveTo(bx,y(0));g.lineTo(bx,y(5));g.stroke();
+  g.fillStyle=ink;g.font='600 14px system-ui';if(bars[i].name)g.fillText(bars[i].name,X0(base)+10,18);
+  const ns=notes.filter(n=>n.bar===i);
+  ns.forEach((n,j)=>{const at=base+n.p,x=X0(at),on=p>=at&&p<at+n.d;
+   if(on){g.fillStyle=hit;g.fillRect(x-11,y(0)-10,22,gap*5+20)}
+   g.strokeStyle=on?accent:ink;g.lineWidth=2.2;g.beginPath();
+   if(n.p%2===0){g.moveTo(x-7,58);g.lineTo(x-7,44);g.lineTo(x+7,44);g.lineTo(x+7,58)}
+   else{g.moveTo(x-7,44);g.lineTo(x,59);g.lineTo(x+7,44)}
+   g.stroke();
+   g.font='700 16px system-ui';
+   for(const s in n.n){g.fillStyle=on?hit:paper;g.fillRect(x-7,y(+s)-8,14,16);g.fillStyle=ink;g.fillText(n.n[s],x,y(+s)+1)}
+   const sy=y(5)+16,by=y(5)+44;g.strokeStyle=ink;g.lineWidth=1.5;g.beginPath();g.moveTo(x,sy);g.lineTo(x,by);g.stroke();
+   if(n.d===3){g.fillStyle=ink;g.beginPath();g.arc(x+6,by-9,2,0,7);g.fill()}
+   const beat=Math.floor(n.p/4),nx=ns[j+1],pr=ns[j-1],same=m=>m&&Math.floor(m.p/4)===beat;
+   g.fillStyle=ink;
+   if(n.d<4&&same(nx))g.fillRect(x,by-3,X0(base+nx.p)-x,4);
+   if(n.d===1){if(same(nx)&&nx.d===1)g.fillRect(x,by-10,X0(base+nx.p)-x,4);
+    else if(!(same(pr)&&pr.d===1))g.fillRect(same(pr)?x-9:x,by-10,9,4)}
+  });
+ }
+ if(p<0){g.fillStyle=accent;g.font='700 22px system-ui';g.fillText('1마디 시작 전',W/2,18)}
+ requestAnimationFrame(draw)}
+draw();
+</script>
+<script src="https://www.youtube.com/iframe_api" onerror="apiError()"></script>
+</body></html>
